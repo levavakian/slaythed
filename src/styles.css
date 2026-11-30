@@ -492,12 +492,17 @@ label {
   --bottom: #0e2638;
   --edge: #5aa7d6;
 }
-button.card:hover {
-  transform: translateY(-0.6em);
+button.card:active {
+  transform: none;
 }
-.card.selected,
-button.card.selected:hover {
-  transform: translateY(-1.3em) scale(1.05);
+/* Playable now: a glow around it, as in Slay the Spire. */
+.card.playable {
+  box-shadow:
+    0 0 0 0.12em rgba(150, 225, 255, 0.5),
+    0 0 0.9em 0.1em rgba(110, 200, 255, 0.35),
+    0 0.4em 1em rgba(0, 0, 0, 0.5);
+}
+.card.selected {
   box-shadow:
     0 0 0 0.2em var(--gold),
     0 1em 2em rgba(0, 0, 0, 0.55);
@@ -662,6 +667,58 @@ button.card.selected:hover {
   border-color: var(--bad);
   animation: pulse 1.1s ease-in-out infinite;
 }
+/* Whoever plays a card on themselves, such as Defend. */
+.fighter.active.targetable {
+  border-color: #8cc8ff;
+  animation-name: pulse-self;
+}
+.fighter.aimed {
+  background: rgba(255, 107, 87, 0.12);
+}
+/* Four corners closing in on the fighter an attack points at. */
+.reticle {
+  position: absolute;
+  inset: -9px;
+  pointer-events: none;
+  animation: lock-on 0.16s ease-out;
+}
+.reticle i {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  border: 0 solid #ff6b57;
+  filter: drop-shadow(0 0 4px rgba(255, 90, 70, 0.9));
+}
+.reticle i:nth-child(1) {
+  top: 0;
+  left: 0;
+  border-width: 4px 0 0 4px;
+  border-top-left-radius: 8px;
+}
+.reticle i:nth-child(2) {
+  top: 0;
+  right: 0;
+  border-width: 4px 4px 0 0;
+  border-top-right-radius: 8px;
+}
+.reticle i:nth-child(3) {
+  bottom: 0;
+  left: 0;
+  border-width: 0 0 4px 4px;
+  border-bottom-left-radius: 8px;
+}
+.reticle i:nth-child(4) {
+  bottom: 0;
+  right: 0;
+  border-width: 0 4px 4px 0;
+  border-bottom-right-radius: 8px;
+}
+@keyframes lock-on {
+  from {
+    opacity: 0;
+    transform: scale(1.2);
+  }
+}
 .fighter.dead {
   opacity: 0.45;
   filter: grayscale(1);
@@ -784,6 +841,11 @@ button.card.selected:hover {
     box-shadow: 0 0 22px rgba(255, 122, 107, 0.6);
   }
 }
+@keyframes pulse-self {
+  50% {
+    box-shadow: 0 0 22px rgba(140, 200, 255, 0.6);
+  }
+}
 .tray {
   padding: 0.9rem 1rem 1rem;
 }
@@ -795,6 +857,8 @@ button.card.selected:hover {
   margin-bottom: 0.4rem;
 }
 .turn-label {
+  flex: 1 1 12rem;
+  min-width: 0;
   display: grid;
   font-family: var(--serif);
   font-weight: 700;
@@ -805,6 +869,31 @@ button.card.selected:hover {
   font-weight: 400;
   color: var(--muted);
   font-size: 0.85rem;
+}
+.hint.problem {
+  color: var(--warn);
+  animation: nudge 0.3s;
+}
+@keyframes nudge {
+  25% {
+    transform: translateX(-4px);
+  }
+  75% {
+    transform: translateX(4px);
+  }
+}
+.sound {
+  display: inline-grid;
+  place-items: center;
+  padding: 0.3rem 0.45rem;
+}
+.icon {
+  width: 20px;
+  height: 20px;
+  display: block;
+}
+.sound[aria-pressed='false'] {
+  color: var(--muted);
 }
 .piles {
   font-size: 0.8rem;
@@ -831,16 +920,101 @@ button.card.selected:hover {
   font-size: 0.95rem;
   text-shadow: 0 1px 3px #000;
 }
+/* The hand, fanned out: Hand.tsx places each card with a transform, from the middle of the hand.
+   Sizes are in em of the hand's font size, as in Hand.tsx. */
 .hand {
-  display: flex;
-  justify-content: safe center;
-  gap: 0.5rem;
-  padding: 1.6rem 0.6rem 0.4rem;
-  overflow-x: auto;
+  position: relative;
+  height: 15.4em;
+  font-size: 14px;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
-.hand .card:hover,
-.hand .card.selected {
-  z-index: 1;
+.hand-card {
+  position: absolute;
+  left: calc(50% - 4.4em);
+  top: 2em;
+  width: 8.8em;
+  height: 12.4em;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    transform 0.32s cubic-bezier(0.2, 0.85, 0.25, 1),
+    opacity 0.2s;
+}
+.hand-card .card {
+  font-size: 1em;
+}
+/* A risen card keeps the pointer over the place it rose from. */
+.hand-card.lifted::after {
+  content: '';
+  position: absolute;
+  inset: 100% 0 auto;
+  height: 25%;
+}
+/* Dragged: drawn where the pointer has it, frame by frame. */
+.hand-card.held {
+  transition: none;
+}
+.hand-card.held .card {
+  box-shadow:
+    0 0 0 0.12em rgba(150, 225, 255, 0.5),
+    0 1.2em 2.4em rgba(0, 0, 0, 0.6);
+}
+/* Out of the hand, where letting go plays it. */
+.hand-card.ready .card {
+  box-shadow:
+    0 0 0 0.18em #ffe39a,
+    0 0 1.6em 0.45em rgba(255, 200, 80, 0.75),
+    0 1.2em 2.4em rgba(0, 0, 0, 0.6);
+}
+/* Played: off to its target, shrinking, gone as it lands (FLIGHT_MS in Hand.tsx). */
+.hand-card.leaving {
+  pointer-events: none;
+  transition:
+    transform 0.3s cubic-bezier(0.5, 0, 0.8, 0.45),
+    opacity 0.12s ease-in 0.18s;
+}
+.hand .waiting {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+html.dragging,
+html.dragging * {
+  cursor: grabbing !important;
+  user-select: none;
+  -webkit-user-select: none;
+}
+/* The arrow's head is the pointer. */
+html.aiming,
+html.aiming * {
+  cursor: none !important;
+}
+.aim-arrow {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 1000;
+  visibility: hidden;
+}
+.aim-arrow[data-shown] {
+  visibility: visible;
+}
+.aim-arrow path {
+  fill: #f6e7c1;
+  stroke: #2a1a12;
+  stroke-width: 2.5;
+  stroke-linejoin: round;
+  paint-order: stroke;
+}
+.aim-arrow[data-locked] path {
+  fill: #ff6b57;
 }
 .waiting {
   color: var(--muted);
@@ -917,14 +1091,7 @@ button.card.selected:hover {
     height: 68px;
   }
   .hand {
-    gap: 0;
-    padding: 1.4rem 0.2rem 0.3rem;
-  }
-  .hand .card {
     font-size: clamp(8.5px, 2.4vw, 14px);
-  }
-  .hand .card + .card {
-    margin-left: -2.6em;
   }
   .home {
     padding-top: 1.5rem;

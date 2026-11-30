@@ -5,7 +5,7 @@ import type { Host, HostStatus } from '../net/host'
 import type { SaveMeta } from '../storage'
 import { Logo } from './art'
 import { Battle } from './Battle'
-import { Avatar, classes, Notice, Pill, type Tone } from './common'
+import { Avatar, classes, Notice, Pill, SoundToggle, type Tone } from './common'
 
 const STATUS: Record<HostStatus, [string, Tone]> = {
   connecting: ['Connecting…', 'warn'],
@@ -43,6 +43,7 @@ export function MasterScreen({ host, save, onLeave }: { host: Host; save: SaveMe
             End fight
           </button>
         )}
+        <SoundToggle />
         <button className="ghost small" onClick={onLeave}>
           Leave
         </button>

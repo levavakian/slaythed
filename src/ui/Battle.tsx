@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import type { Side } from '../game/combat'
+import type { CardInstance, Side } from '../game/combat'
 import { cardDef, fighterDef } from '../game/content'
 import { mayEndTurn, mayPlay, type Action, type Actor, type CombatView, type FighterView, type SeatView } from '../game/room'
 import { BlockIcon, ManaOrb, Portrait } from './art'
-import { CardFace } from './Card'
 import { Avatar, classes } from './common'
+import { FLIGHT_MS, Hand, middleOf, type Drag, type Flight } from './Hand'
+import { playSound } from './sound'
 
 interface Props {
   combat: CombatView
@@ -18,43 +19,110 @@ interface Props {
 export function Battle({ combat, seats, viewer, act }: Props) {
   const active = combat.fighters.find((fighter) => fighter.id === combat.order[combat.turn])!
   const mine = !combat.winner && mayPlay(viewer, active)
-  const [selected, setSelected] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [problem, setProblem] = useState<string | null>(null)
+  /** Why the last action was refused, numbered so that the same reason twice shows twice. */
+  const [problem, setProblem] = useState<{ text: string; n: number } | null>(null)
+  /** The card chosen by a click, a tap, or a key, waiting for its target. */
+  const [selected, setSelected] = useState<string | null>(null)
+  const [drag, setDrag] = useState<Drag | null>(null)
+  /** The fighter the card in play points at. */
+  const [aimed, setAimed] = useState<string | null>(null)
+  /** Cards played, on their way to their targets until the master has taken them. */
+  const [flights, setFlights] = useState<Flight[]>([])
 
-  // A card stays selected only while it is in the hand of the fighter whose turn it is.
-  const card = mine ? active.hand?.find((c) => c.uid === selected) : undefined
-  const def = card && cardDef(card.cardId)
-  const targets = !def
-    ? []
-    : def.target === 'self'
-      ? [active.id]
-      : combat.fighters.filter((fighter) => fighter.side !== active.side && fighter.hp > 0).map((fighter) => fighter.id)
+  // A new turn begins with no card chosen.
+  useEffect(() => {
+    setSelected(null)
+    setDrag(null)
+    setAimed(null)
+  }, [active.id])
 
   useEffect(() => {
-    const deselect = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setSelected(null)
-    }
-    window.addEventListener('keydown', deselect)
-    return () => window.removeEventListener('keydown', deselect)
-  }, [])
+    if (!problem) return
+    const timer = setTimeout(() => setProblem(null), 4000)
+    return () => clearTimeout(timer)
+  }, [problem])
+
+  const hand = mine ? (active.hand ?? []) : []
+  const find = (uid: string | null | undefined) => hand.find((card) => card.uid === uid)
+  // Mana goes as soon as a card is played, rather than when the master has taken it.
+  const mana = active.mana - flights.filter((flight) => find(flight.uid)).reduce((sum, flight) => sum + cardDef(flight.cardId).cost, 0)
+  const opponents = combat.fighters.filter((fighter) => fighter.side !== active.side && fighter.hp > 0)
+  const aimsAt = (cardId: string) => (cardDef(cardId).target === 'opponent' ? opponents.map((fighter) => fighter.id) : [])
+
+  // The card in play, held out of the hand or chosen, and whom it can go to.
+  const card = drag ? (drag.out ? find(drag.uid) : undefined) : find(selected)
+  const def = card && cardDef(card.cardId)
+  const targets = !def ? [] : def.target === 'self' ? [active.id] : aimsAt(def.id)
 
   async function send(action: Action) {
     setSelected(null)
     setBusy(true)
-    setProblem(await act(action))
+    const error = await act(action)
+    if (error) refuse(error)
     setBusy(false)
   }
 
-  function choose(uid: string) {
-    setProblem(null)
-    if (uid !== selected) setSelected(uid)
-    else if (targets.length === 1) void send({ type: 'playCard', fighterId: active.id, cardUid: uid, targetId: targets[0] })
-    else setSelected(null)
+  function refuse(text: string) {
+    playSound('reject')
+    setProblem({ text, n: Date.now() })
   }
 
-  function aim(targetId: string) {
-    if (card && !busy) void send({ type: 'playCard', fighterId: active.id, cardUid: card.uid, targetId })
+  /** Plays a card: it flies to its target at once, and back to the hand if the master refuses it. */
+  function play(card: CardInstance, targetId: string) {
+    const def = cardDef(card.cardId)
+    setSelected(null)
+    if (def.cost > mana) return refuse('Not enough mana.')
+    setProblem(null)
+    playSound('play')
+    const flight: Flight = { uid: card.uid, cardId: card.cardId, to: middleOf(targetId) }
+    const lands = Date.now() + FLIGHT_MS
+    setFlights((all) => [...all, flight])
+    void act({ type: 'playCard', fighterId: active.id, cardUid: card.uid, targetId }).then((error) => {
+      if (error) {
+        refuse(error)
+        setFlights((all) => all.filter((f) => f !== flight))
+        return
+      }
+      setTimeout(
+        () => {
+          playSound(def.effects.some((effect) => effect.kind === 'damage') ? 'hit' : 'block')
+          setFlights((all) => all.filter((f) => f !== flight))
+        },
+        Math.max(0, lands - Date.now()),
+      )
+    })
+  }
+
+  /** A card picked up, out of the hand or back in it, or let go of. */
+  function dragged(next: Drag | null) {
+    // A new drag shows its own hints rather than why the last play was refused.
+    if (next && !drag) setProblem(null)
+    setDrag(next)
+  }
+
+  /** A card let go of out of the hand: one that needs no target plays; an attack plays on the opponent it is over, or goes back. */
+  function drop(card: CardInstance, over: string | null) {
+    const def = cardDef(card.cardId)
+    if (def.cost > mana) refuse('Not enough mana.')
+    else if (def.target === 'self') play(card, active.id)
+    else if (over) play(card, over)
+    else refuse(`Let go of ${def.name} over ${active.side === 'party' ? 'an enemy' : 'one of the party'} to play it.`)
+  }
+
+  /** A card clicked: chosen, or, chosen already, played if it can go to one fighter only. */
+  function choose(card: CardInstance | null) {
+    if (!card) return setSelected(null)
+    if (card.uid === selected) {
+      const to = cardDef(card.cardId).target === 'self' ? [active.id] : aimsAt(card.cardId)
+      setSelected(null)
+      if (to.length === 1) play(card, to[0])
+      return
+    }
+    if (cardDef(card.cardId).cost > mana) return refuse('Not enough mana.')
+    setProblem(null)
+    playSound('pick')
+    setSelected(card.uid)
   }
 
   const away = new Set(seats.filter((seat) => !seat.online).map((seat) => seat.id))
@@ -68,11 +136,29 @@ export function Battle({ combat, seats, viewer, act }: Props) {
           active={!combat.winner && fighter.id === active.id}
           away={fighter.seat !== null && away.has(fighter.seat)}
           targetable={targets.includes(fighter.id)}
-          onTarget={() => aim(fighter.id)}
+          aimed={aimed === fighter.id}
+          onTarget={drag ? undefined : () => card && play(card, fighter.id)}
         />
       ))
-  const playable = (cardId: string) => mine && !busy && cardDef(cardId).cost <= active.mana
   const yours = viewer.kind === 'seat' && active.seat === viewer.id
+  const aimedName = combat.fighters.find((fighter) => fighter.id === aimed)?.name
+  const hint = !mine
+    ? ''
+    : drag
+      ? !drag.out
+        ? 'Drag it up out of your hand to play it.'
+        : def && def.cost > mana
+          ? 'Not enough mana to play it.'
+          : def?.target === 'self'
+          ? 'Let go to play it.'
+          : aimedName
+            ? `Let go to play it on ${aimedName}.`
+            : 'Let go of it over its target.'
+      : def
+        ? def.target === 'self'
+          ? 'Tap it again to play it.'
+          : 'Choose its target.'
+        : 'Drag a card out of your hand to play it.'
 
   return (
     <div className="battle">
@@ -103,12 +189,16 @@ export function Battle({ combat, seats, viewer, act }: Props) {
           ) : (
             <>
               <div className="tray-head">
-                <ManaOrb mana={active.mana} max={active.maxMana} />
+                <ManaOrb mana={mine ? mana : active.mana} max={active.maxMana} />
                 <div className="turn-label">
                   {yours ? 'Your turn' : `${active.name}'s turn`}
-                  <span className="hint">
-                    {!mine ? '' : !card ? 'Choose a card to play.' : targets.length === 1 ? 'Tap it again to play it.' : 'Choose a target.'}
-                  </span>
+                  {problem ? (
+                    <span key={problem.n} className="hint problem" role="alert">
+                      {problem.text}
+                    </span>
+                  ) : (
+                    <span className="hint">{hint}</span>
+                  )}
                 </div>
                 <span className="piles">
                   Draw {active.drawCount} · Discard {active.discardCount}
@@ -130,24 +220,22 @@ export function Battle({ combat, seats, viewer, act }: Props) {
                   </button>
                 )}
               </div>
-              {problem && (
-                <p className="banner warn" role="alert">
-                  {problem}
-                </p>
-              )}
               {active.hand ? (
-                <div className="hand">
-                  {active.hand.map((c) => (
-                    <CardFace
-                      key={c.uid}
-                      cardId={c.cardId}
-                      selected={c.uid === card?.uid}
-                      dim={!playable(c.cardId)}
-                      onClick={playable(c.cardId) ? () => choose(c.uid) : undefined}
-                    />
-                  ))}
-                  {active.hand.length === 0 && <p className="waiting">No cards left in hand.</p>}
-                </div>
+                <Hand
+                  key={active.id}
+                  cards={active.hand}
+                  mine={mine}
+                  mana={mine ? mana : active.mana}
+                  selected={selected}
+                  drag={drag}
+                  aimed={aimed}
+                  flights={flights}
+                  aimsAt={aimsAt}
+                  onDrag={dragged}
+                  onAim={setAimed}
+                  onDrop={drop}
+                  onChoose={choose}
+                />
               ) : (
                 <p className="waiting">
                   {active.name} is taking their turn, with {active.handCount} {active.handCount === 1 ? 'card' : 'cards'} in hand.
@@ -162,8 +250,8 @@ export function Battle({ combat, seats, viewer, act }: Props) {
   )
 }
 
-function FighterTile(props: { fighter: FighterView; active: boolean; away: boolean; targetable: boolean; onTarget(): void }) {
-  const { fighter, active, away, targetable, onTarget } = props
+function FighterTile(props: { fighter: FighterView; active: boolean; away: boolean; targetable: boolean; aimed: boolean; onTarget?(): void }) {
+  const { fighter, active, away, targetable, aimed, onTarget } = props
   const def = fighterDef(fighter.defId)
   const hurt = useChange(fighter.hp)
   const guard = useChange(fighter.block)
@@ -171,11 +259,28 @@ function FighterTile(props: { fighter: FighterView; active: boolean; away: boole
   return (
     <button
       type="button"
-      className={classes('fighter', fighter.side, active && 'active', targetable && 'targetable', fighter.hp <= 0 && 'dead', fighter.block > 0 && 'guarded')}
-      disabled={!targetable}
+      data-fighter={fighter.id}
+      className={classes(
+        'fighter',
+        fighter.side,
+        active && 'active',
+        targetable && 'targetable',
+        aimed && 'aimed',
+        fighter.hp <= 0 && 'dead',
+        fighter.block > 0 && 'guarded',
+      )}
+      disabled={!targetable || !onTarget}
       onClick={onTarget}
       aria-label={`${fighter.name}, ${fighter.hp} of ${fighter.maxHp} HP${fighter.block ? `, ${fighter.block} Block` : ''}`}
     >
+      {aimed && (
+        <span className="reticle" aria-hidden="true">
+          <i />
+          <i />
+          <i />
+          <i />
+        </span>
+      )}
       <span key={hit} className={classes('fighter-portrait', hit > 0 && 'shake')}>
         <Portrait look={def.look} hue={def.hue} />
         {fighter.block > 0 && (

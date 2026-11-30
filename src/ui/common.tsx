@@ -1,6 +1,7 @@
-import type { ReactNode } from 'react'
+import { useSyncExternalStore, type ReactNode } from 'react'
 import { fighterDef } from '../game/content'
-import { Logo, Portrait } from './art'
+import { Logo, Portrait, SpeakerIcon } from './art'
+import { soundSwitch } from './sound'
 
 export function classes(...names: (string | false | null | undefined)[]): string {
   return names.filter(Boolean).join(' ')
@@ -13,6 +14,16 @@ export function Avatar({ defId }: { defId: string }) {
     <span className="avatar">
       <Portrait look={def.look} hue={def.hue} />
     </span>
+  )
+}
+
+/** Turns the game's sounds on or off, for this browser. */
+export function SoundToggle() {
+  const { on } = useSyncExternalStore(soundSwitch.subscribe, soundSwitch.getSnapshot)
+  return (
+    <button className="ghost small sound" aria-label="Sound" aria-pressed={on} title={on ? 'Sound on' : 'Sound off'} onClick={() => soundSwitch.toggle()}>
+      <SpeakerIcon on={on} />
+    </button>
   )
 }
 

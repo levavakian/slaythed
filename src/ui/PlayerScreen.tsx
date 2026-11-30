@@ -5,7 +5,7 @@ import type { PlayerLink, PlayerStatus } from '../net/player'
 import { Logo } from './art'
 import { Battle } from './Battle'
 import { Deck } from './Card'
-import { Avatar, classes, Notice, Pill, type Tone } from './common'
+import { Avatar, classes, Notice, Pill, SoundToggle, type Tone } from './common'
 
 const STATUS: Record<PlayerStatus, [string, Tone]> = {
   waiting: ['Waiting for the master', 'warn'],
@@ -35,6 +35,7 @@ export function PlayerScreen({ player, onLeave }: { player: PlayerLink; onLeave(
           Playing as <strong>{player.name}</strong>
         </span>
         <Pill tone={tone}>{label}</Pill>
+        <SoundToggle />
         <button className="ghost small" onClick={onLeave}>
           Leave
         </button>

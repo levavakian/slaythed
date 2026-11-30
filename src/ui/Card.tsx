@@ -1,20 +1,23 @@
+import type { MouseEvent } from 'react'
 import { cardDef, describe } from '../game/content'
 import { CardArt } from './art'
 import { classes } from './common'
 
 interface Props {
   cardId: string
-  /** Playing it; a card without one is only shown. */
-  onClick?: () => void
+  /** Choosing it; a card without one is only shown. */
+  onClick?: (event: MouseEvent) => void
   selected?: boolean
   /** Shown, but not playable now. */
   dim?: boolean
+  /** Playable now: it glows, as in Slay the Spire. */
+  playable?: boolean
   mini?: boolean
 }
 
-export function CardFace({ cardId, onClick, selected, dim, mini }: Props) {
+export function CardFace({ cardId, onClick, selected, dim, playable, mini }: Props) {
   const card = cardDef(cardId)
-  const className = classes('card', card.type, selected && 'selected', dim && 'dim', mini && 'mini')
+  const className = classes('card', card.type, selected && 'selected', dim && 'dim', playable && 'playable', mini && 'mini')
   const face = (
     <>
       <span className="card-cost" aria-label={`Costs ${card.cost}`}>

@@ -225,6 +225,25 @@ export function ManaOrb({ mana, max }: { mana: number; max: number }) {
   )
 }
 
+/** A speaker: sounding when on, crossed out when off. */
+export function SpeakerIcon({ on }: { on: boolean }) {
+  return (
+    <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M3.5 9.5 H7.5 L12.5 5 V19 L7.5 14.5 H3.5 Z" fill="currentColor" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
+      <g fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+        {on ? (
+          <>
+            <path d="M15.5 9.2 C17 10.7 17 13.3 15.5 14.8" />
+            <path d="M18.2 6.6 C21 9.6 21 14.4 18.2 17.4" />
+          </>
+        ) : (
+          <path d="M16 9.5 L21 14.5 M21 9.5 L16 14.5" />
+        )}
+      </g>
+    </svg>
+  )
+}
+
 /** Two crossed swords over a card: the game's mark, and its favicon (public/favicon.svg). */
 export function Logo() {
   return (
