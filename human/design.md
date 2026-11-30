@@ -27,3 +27,9 @@ Players will have mana (and potentially several types of mana) to use.
 As a default placeholder, let's start with characters A, B, C. Each have a deck of 10 cards, 5 attacks that do 1d4 damage, and 5 defends that do 1d4 defense. Same for the master but he has enemies A, B, C with the same decks. Everyone has 3 mana per turn to use on cards, all the cards right now cost 1 mana. Everyone starts with 30 health.
 
 For now focus on getting the skeleton of the game. The server joining/multiplayer, the cards and turn order.
+
+## 1
+
+Let's make it so that to play a card you drag it out of your hand, in the case of cards that have no target or a implied self-target (like defense cards) you drag them to anywhere, for attack cards you drag them over the enemy you want to target or it gets pulled back to your hand. Make it a smooth experience. Use actual slay the spire 2 as a reference.
+
+Also, add a bit of sound (that can be disabled via toggle) to when cards are played or the play is rejected and they go back to hand.
