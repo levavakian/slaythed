@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.amp/in/
+.amp/portals/
+*.log
+.env
+.env.local
