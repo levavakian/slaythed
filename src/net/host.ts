@@ -1,10 +1,10 @@
 // The master's side of a room: its game is the server. It holds the room, applies the master's
-// actions and every player's, and sends each player the room as they may see it.
+// actions, every player's, and their agent's, and sends each player the room as they may see it.
 
 import type { Rng } from '../game/dice'
-import { act, arrive, depart, everyoneAway, MASTER, viewFor, type Action, type Room } from '../game/room'
+import { act, arrive, depart, describeRoom, everyoneAway, MASTER, viewFor, type Action, type Room } from '../game/room'
 import { Link, type BrokerConfig } from './link'
-import { newId, topics, type MasterMessage, type PlayerMessage } from './protocol'
+import { AGENT_REQUEST_LIFE, newId, signAgent, topics, type AgentRequest, type MasterMessage, type PlayerMessage } from './protocol'
 import { Store } from './store'
 
 /** How often the master ticks, in ms. A player not heard from for GONE_AFTER is marked away. */
@@ -22,6 +22,8 @@ export interface HostSnapshot {
   status: HostStatus
   /** Why the connection was lost, when the broker said. */
   error: string | null
+  /** What the master's agent did last, numbered so that the same news twice shows twice. */
+  news: { text: string; n: number } | null
 }
 
 export class Host extends Store<HostSnapshot> {
@@ -41,7 +43,7 @@ export class Host extends Store<HostSnapshot> {
 
   /** onRoom is told of every change, to save it. */
   constructor(config: BrokerConfig, room: Room, rng: Rng, onRoom: (room: Room) => void) {
-    super({ room: everyoneAway(room), status: 'connecting', error: null })
+    super({ room: everyoneAway(room), status: 'connecting', error: null, news: null })
     this.rng = rng
     this.onRoom = onRoom
     this.topics = topics(room.code)
@@ -100,6 +102,8 @@ export class Host extends Store<HostSnapshot> {
       this.hello(client, said)
     } else if (said.type === 'act') {
       this.playerAct(client, said)
+    } else if (said.type === 'agent') {
+      void this.agent(client, said)
     } else if (said.type === 'bye') {
       this.heard.delete(client)
       this.change(depart(this.snapshot.room, client))
@@ -139,6 +143,43 @@ export class Host extends Store<HostSnapshot> {
     this.send(client, { type: 'ack', id: said.id, error: result.error })
   }
 
+  /** An agent's request, done as the master's action once its signature shows it has the room's agent key. */
+  private async agent(client: string, said: Extract<PlayerMessage, { type: 'agent' }>) {
+    const reply = (error: string | null, result?: unknown) => this.send(client, { type: 'agentReply', id: String(said.id), error, ...(result === undefined ? {} : { result }) })
+    if (typeof said.id !== 'string' || typeof said.body !== 'string' || typeof said.sig !== 'string' || typeof said.at !== 'number') return reply('That request makes no sense.')
+    if (Math.abs(Date.now() - said.at) > AGENT_REQUEST_LIFE) return reply('That request is too old, or the clock of the computer that sent it is wrong.')
+    const { agentKey, code } = this.snapshot.room
+    if ((await signAgent(agentKey, code, said.id, said.at, said.body)) !== said.sig) {
+      return reply(`That is not room ${code}'s agent key. The master's screen shows it, under Agent.`)
+    }
+    // Only after the signature, which is awaited: a copy of this request that came meanwhile is done by now.
+    const done = `agent ${said.id}`
+    if (this.done.has(done)) return reply(this.done.get(done)!)
+    if (this.snapshot.status === 'replaced') return
+    let request: AgentRequest
+    try {
+      request = JSON.parse(said.body) as AgentRequest
+    } catch {
+      return reply('That request makes no sense.')
+    }
+    if (request.do === 'describe') return reply(null, describeRoom(this.snapshot.room))
+    const action = agentAction(request)
+    if (!action) return reply('That request makes no sense.')
+    const result = act(this.snapshot.room, MASTER, action, this.rng)
+    this.done.set(done, result.error)
+    if (result.error) return reply(result.error)
+    this.change(result.room)
+    const pack = action.type === 'addPack' ? result.room.packs.at(-1)! : null
+    const text =
+      action.type === 'addPack'
+        ? `Your agent added ${pack!.names.join(', ')}.`
+        : action.type === 'giveCard'
+          ? `Your agent gave ${action.count === 1 ? 'a card' : `${action.count} cards`} to ${action.fighter}.`
+          : 'Your agent took out some of its cards.'
+    this.set({ news: { text, n: (this.snapshot.news?.n ?? 0) + 1 } })
+    reply(null, pack && { pack: pack.id, ids: pack.ids, names: pack.names })
+  }
+
   /** Ticks, and marks away the players who have gone quiet. */
   private beat() {
     if (this.snapshot.status !== 'online') return
@@ -175,4 +216,17 @@ export class Host extends Store<HostSnapshot> {
   private send(client: string, message: MasterMessage) {
     this.link.send(this.topics.to(client), message)
   }
+}
+
+/** The master's action an agent's request asks for, if it is one an agent may ask for. */
+function agentAction(request: AgentRequest): Action | null {
+  switch (request?.do) {
+    case 'add':
+      return typeof request.source === 'string' ? { type: 'addPack', source: request.source } : null
+    case 'remove':
+      return { type: 'removePack', packId: String(request.pack) }
+    case 'give':
+      return { type: 'giveCard', cardId: String(request.card), fighter: String(request.fighter), to: request.to ?? 'hand', count: request.count ?? 1 }
+  }
+  return null
 }

@@ -15,6 +15,6 @@ const EMQX: BrokerConfig = {
 }
 
 /** A broker on this machine instead, for playing without the internet: see README.md. */
-const LOCAL = import.meta.env.VITE_BROKER_URL as string | undefined
+const LOCAL = import.meta.env?.VITE_BROKER_URL as string | undefined
 
 export const BROKER: BrokerConfig = LOCAL ? { url: LOCAL } : EMQX

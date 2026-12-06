@@ -1,10 +1,11 @@
 // The game's few sounds, synthesized with the Web Audio API as they play: like the art
 // (human/design.md), none is recorded or generated. They play for whoever plays the card, on their
-// own device, and a switch in the top bar turns them off (section 1).
+// own device, and a switch in the top bar turns them off (section 1). What the card does sounds
+// too: dice rolled to hit, a miss, a critical hit, a hit, Block, healing (Battle.tsx).
 
 import { Store } from '../net/store'
 
-export type Sound = 'pick' | 'play' | 'hit' | 'block' | 'reject'
+export type Sound = 'pick' | 'play' | 'hit' | 'block' | 'reject' | 'roll' | 'miss' | 'crit' | 'heal'
 
 const KEY = 'slaythed.sound'
 
@@ -105,6 +106,27 @@ const SOUNDS: Record<Sound, (e: Engine, t: number) => void> = {
     hiss(e, t, { filter: 'lowpass', from: 500, length: 0.08, volume: 0.6 })
     tone(e, t, { wave: 'triangle', from: 247, to: 233, length: 0.11, volume: 0.4 })
     tone(e, t, { wave: 'triangle', at: 0.12, from: 185, to: 175, length: 0.2, volume: 0.4 })
+  },
+  /** A d20 rolled to hit: a few clicks of a die tumbling. */
+  roll: (e, t) => {
+    ;[0, 0.055, 0.1, 0.16, 0.24].forEach((at, i) => {
+      hiss(e, t, { filter: 'bandpass', from: 2600 + i * 350, q: 4, at, length: 0.03, volume: 1.3 - i * 0.2 })
+      tone(e, t, { wave: 'square', from: 1300 - i * 90, at, length: 0.018, volume: 0.05 })
+    })
+  },
+  /** An attack that misses: a swish past, falling away. */
+  miss: (e, t) => {
+    hiss(e, t, { filter: 'bandpass', from: 1800, to: 350, q: 1.4, length: 0.3, attack: 0.05, volume: 1 })
+  },
+  /** A natural 20: a bright rising chord over a slash. */
+  crit: (e, t) => {
+    hiss(e, t, { filter: 'highpass', from: 4200, length: 0.18, volume: 0.5 })
+    ;[523, 659, 784, 1047].forEach((from, i) => tone(e, t, { wave: 'triangle', from, at: i * 0.05, length: 0.4, volume: 0.22 }))
+    tone(e, t, { wave: 'sine', from: 2093, at: 0.2, length: 0.35, volume: 0.1 })
+  },
+  /** Healing: a soft rising chime. */
+  heal: (e, t) => {
+    ;[587, 740, 880].forEach((from, i) => tone(e, t, { wave: 'sine', from, at: i * 0.07, length: 0.45, attack: 0.02, volume: 0.22 }))
   },
 }
 

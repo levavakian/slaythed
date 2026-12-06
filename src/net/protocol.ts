@@ -1,12 +1,14 @@
-// What the master's game and the players' games say to one another through the broker.
+// What the master's game, the players' games, and an agent say to one another through the broker.
 //
 // The master's game is the server: it holds the room, applies every action, and tells each
-// player what they may see of it. Players talk only to the master, never to each other.
+// player what they may see of it. Players talk only to the master, never to each other. An agent
+// (scripts/agent.ts) talks to the master like a player, and signs what it asks with the room's
+// agent key, which only the master's game and the agent know: the key itself is never sent.
 
-import type { Action, RoomView } from '../game/room'
+import type { Action, Pile, RoomView } from '../game/room'
 
 /** Games of another version neither hear nor disturb this one: the version is in every topic. */
-export const VERSION = 1
+export const VERSION = 2
 /** No letter or figure that is easily misread when read out. */
 const LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 export const CODE_LENGTH = 5
@@ -31,6 +33,15 @@ export type PlayerMessage =
   | { type: 'act'; id: string; action: Action }
   /** Leaving. Also the will the broker sends for a connection lost without a goodbye. */
   | { type: 'bye' }
+  /** An agent's request: body is an AgentRequest as JSON, at when it was made (ms since 1970), sig its signature (signAgent). */
+  | { type: 'agent'; id: string; at: number; body: string; sig: string }
+
+/** What an agent may ask the master's game: the room as it stands, new cards and statuses (JavaScript, as game/library.ts compiles it), taking them out again, and giving a card to a fighter. */
+export type AgentRequest =
+  | { do: 'describe' }
+  | { do: 'add'; source: string }
+  | { do: 'remove'; pack: string }
+  | { do: 'give'; card: string; fighter: string; to?: Pile; count?: number }
 
 export type MasterMessage =
   /** The room as this player may see it. inc is the master's opening of the room: a reload opens it again with a larger one. */
@@ -43,6 +54,8 @@ export type MasterMessage =
   | { type: 'away'; inc: number }
   /** On all: the master left the room. */
   | { type: 'closed'; inc: number }
+  /** The answer to an agent's request: why it was refused, or what it asked for. */
+  | { type: 'agentReply'; id: string; error: string | null; result?: unknown }
 
 function randomFrom(alphabet: string, length: number): string {
   const bytes = crypto.getRandomValues(new Uint8Array(length))
@@ -55,6 +68,17 @@ export function newCode(): string {
 
 export function newId(): string {
   return randomFrom('abcdefghijklmnopqrstuvwxyz0123456789', 12)
+}
+
+/** How long an agent's request is good for, either way of the master's clock, in ms. */
+export const AGENT_REQUEST_LIFE = 10 * 60_000
+
+/** An agent's signature on a request to a room: HMAC-SHA-256 with the room's agent key, in hex. */
+export async function signAgent(key: string, code: string, id: string, at: number, body: string): Promise<string> {
+  const encoder = new TextEncoder()
+  const hmac = await crypto.subtle.importKey('raw', encoder.encode(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+  const signature = await crypto.subtle.sign('HMAC', hmac, encoder.encode(`${code}\n${id}\n${at}\n${body}`))
+  return Array.from(new Uint8Array(signature), (byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
 /** A room code as typed: upper case, without spaces or dashes. */

@@ -1,13 +1,12 @@
 // The hand of the fighter whose turn it is, fanned out as in Slay the Spire 2, and how its cards
-// are played (human/design.md section 1). Drag a card out of the hand: a card without a target,
-// such as Defend, plays when let go anywhere out of it; an attack held out of the hand points an
-// arrow, and plays when let go over the opponent it points at, or goes back to the hand. A click, a
-// tap, or a key chooses a card instead, to play by choosing its target.
+// are played (human/design.md section 1). Drag a card out of the hand: a card without a target, or
+// whose only target is its player, plays when let go anywhere out of it; any other card held out
+// of the hand points an arrow, and plays when let go over a fighter it may go to, or goes back to
+// the hand. A click, a tap, or a key chooses a card instead, to play by choosing its target.
 
 import { useEffect, useLayoutEffect, useState, type MouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
-import type { CardInstance } from '../game/combat'
-import { cardDef } from '../game/content'
+import type { CardView } from '../game/combat'
 import { CardFace } from './Card'
 import { classes } from './common'
 import { playSound, wakeSound } from './sound'
@@ -26,7 +25,8 @@ export interface Drag {
 /** A card played, on its way to the middle of the fighter it was played on (a point on the page). */
 export interface Flight {
   uid: string
-  cardId: string
+  /** The mana it took. */
+  cost: number
   to: Point | null
 }
 
@@ -67,7 +67,7 @@ interface Size {
 }
 
 interface Props {
-  cards: CardInstance[]
+  cards: CardView[]
   /** Whether the viewer plays these cards now. */
   mine: boolean
   /** The mana left to spend: cards that cost more are dim. */
@@ -78,14 +78,14 @@ interface Props {
   aimed: string | null
   flights: Flight[]
   /** The fighters a card is aimed at, of which it is played on one; none for a card that needs no aim. */
-  aimsAt(cardId: string): string[]
+  aimsAt(card: CardView): string[]
   onDrag(drag: Drag | null): void
   /** The fighter an aimed card points at now, if any. */
   onAim(fighterId: string | null): void
   /** A card let go of out of the hand, over the fighter it was aimed at, if any. */
-  onDrop(card: CardInstance, aimed: string | null): void
+  onDrop(card: CardView, aimed: string | null): void
   /** A card clicked, tapped, or pressed with a key; null to choose none. */
-  onChoose(card: CardInstance | null): void
+  onChoose(card: CardView | null): void
 }
 
 export function Hand(props: Props) {
@@ -101,7 +101,7 @@ export function Hand(props: Props) {
   const poses = size ? fan(laid, size, lifted) : new Map<string, Pose>()
   const origin = gesture.hand && size ? originOf(gesture.hand, size) : null
   const chosen = mine && selected ? cards.find((card) => card.uid === selected) : undefined
-  const chosenAims = chosen ? props.aimsAt(chosen.cardId).join() : ''
+  const chosenAims = chosen ? props.aimsAt(chosen).join() : ''
 
   useLayoutEffect(() => {
     gesture.live = { props, size, poses }
@@ -173,7 +173,7 @@ export function Hand(props: Props) {
     }
   }, [gesture, chosen?.uid, chosenAims])
 
-  function choose(event: MouseEvent, card: CardInstance) {
+  function choose(event: MouseEvent, card: CardView) {
     // The click that ends a drag is no choice; a key's click (detail 0) always is.
     if (event.detail !== 0 && gesture.dragged) return
     wakeSound()
@@ -185,9 +185,10 @@ export function Hand(props: Props) {
       {shown.map((card) => {
         const flight = flying.get(card.uid)
         const held = drag?.uid === card.uid
-        const affordable = cardDef(card.cardId).cost <= mana
+        const affordable = card.cost <= mana
+        const playable = mine && affordable && !card.blocked
         // Letting go of it now plays it.
-        const ready = held && drag?.out && affordable && (aimed !== null || props.aimsAt(card.cardId).length === 0)
+        const ready = held && drag?.out && playable && (aimed !== null || props.aimsAt(card).length === 0)
         const pose = flight ? leavingPose(flight, origin, size) : held ? undefined : poses.get(card.uid)
         return (
           <div
@@ -204,10 +205,11 @@ export function Hand(props: Props) {
             onPointerLeave={() => setHover((uid) => (uid === card.uid ? null : uid))}
           >
             <CardFace
-              cardId={card.cardId}
+              card={card}
               selected={card.uid === selected}
-              dim={!mine || !affordable}
-              playable={mine && affordable}
+              dim={!playable}
+              playable={playable}
+              why={mine ? (card.blocked ?? (affordable ? null : 'Not enough mana.')) : null}
               onClick={mine && !flight ? (event) => choose(event, card) : undefined}
             />
           </div>
@@ -228,7 +230,7 @@ export function Hand(props: Props) {
 }
 
 interface Press {
-  card: CardInstance
+  card: CardView
   el: HTMLElement
   pointerId: number
   /** Where it was pressed, on the page rather than the window, as the drag may scroll the page. */
@@ -251,7 +253,7 @@ interface Press {
  */
 class Gesture {
   live!: { props: Props; size: Size | null; poses: Map<string, Pose> }
-  shown: CardInstance[] = []
+  shown: CardView[] = []
   hand: HTMLDivElement | null = null
   arrow: SVGSVGElement | null = null
   press: Press | null = null
@@ -263,7 +265,7 @@ class Gesture {
   private raf = 0
   private last = 0
 
-  down(event: ReactPointerEvent<HTMLElement>, card: CardInstance) {
+  down(event: ReactPointerEvent<HTMLElement>, card: CardView) {
     const { size, poses } = this.live
     if (this.press || !size || !this.hand || (event.pointerType === 'mouse' && event.button !== 0)) return
     wakeSound()
@@ -325,7 +327,7 @@ class Gesture {
     // Out of the hand: above the top of the cards resting in it, and well above where the drag began.
     const line = Math.min(this.hand.getBoundingClientRect().top + size.top, press.start.y - scrollY - size.cardH * 0.25)
     const out = press.at.y < line
-    const aimed = out ? fighterAt(press.at, props.aimsAt(press.card.cardId)) : null
+    const aimed = out ? fighterAt(press.at, props.aimsAt(press.card)) : null
     if (out !== press.out) {
       press.out = out
       props.onDrag({ uid: press.card.uid, out })
@@ -403,7 +405,7 @@ class Gesture {
     if (press?.dragging) {
       // Out of the hand, a card that needs a target waits low in the middle while an arrow points it;
       // any other card follows the pointer, leaning the way it moves.
-      const aiming = press.out && props.aimsAt(press.card.cardId).length > 0
+      const aiming = press.out && props.aimsAt(press.card).length > 0
       const goal = aiming
         ? { x: 0, y: -size.cardH * LIFT, angle: 0, scale: LIFTED }
         : { x: press.at.x - origin.x - press.grab.x, y: press.at.y - origin.y - press.grab.y, angle: 0, scale: HELD }
@@ -434,7 +436,7 @@ class Gesture {
 }
 
 /** The hand as shown: its cards, and the cards played from it that are still on their way, where they were. */
-function withLeaving(before: CardInstance[], cards: CardInstance[], flying: Map<string, Flight>): CardInstance[] {
+function withLeaving(before: CardView[], cards: CardView[], flying: Map<string, Flight>): CardView[] {
   const shown = [...cards]
   before.forEach((card, i) => {
     if (flying.has(card.uid) && !cards.some((c) => c.uid === card.uid)) shown.splice(Math.min(i, shown.length), 0, card)
@@ -446,9 +448,10 @@ function withLeaving(before: CardInstance[], cards: CardInstance[], flying: Map<
  * Where each card in the hand rests: side by side along an arc, overlapping when they must to fit,
  * with the lifted card risen, upright, and larger, and its neighbours moved aside to show it.
  */
-function fan(cards: CardInstance[], size: Size, lifted: string | null): Map<string, Pose> {
+function fan(cards: CardView[], size: Size, lifted: string | null): Map<string, Pose> {
   const n = cards.length
-  const spacing = n > 1 ? Math.min(size.cardW * 0.9, (size.width - size.cardW) / (n - 1)) : 0
+  // Where there is room, a card covers no more of the next than its margin, so its rules text shows.
+  const spacing = n > 1 ? Math.min(size.cardW * 0.96, (size.width - size.cardW) / (n - 1)) : 0
   /** The turn between neighbours, in degrees. */
   const step = n > 1 ? Math.min(3.5, 22 / (n - 1)) : 0
   /** Each card is lower than the middle by this times the square of how many places it is from it: an arc, kept shallow. */

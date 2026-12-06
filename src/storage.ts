@@ -1,7 +1,8 @@
 // The master's sessions, kept in this browser's localStorage: the durable data of the game
 // (human/design.md). Each session is a room, under a name, with its own room code.
 
-import { newRoom, type Room } from './game/room'
+import { CHARACTERS, ENEMIES } from './game/library'
+import { newAgentKey, newRoom, type Room } from './game/room'
 import { newCode, newId } from './net/protocol'
 
 export interface SaveMeta {
@@ -13,8 +14,8 @@ export interface SaveMeta {
 
 const INDEX = 'slaythed.saves'
 const saveKey = (id: string) => `slaythed.save.${id}`
-/** The shape of what is saved. A save of another shape is not loaded. */
-const FORMAT = 1
+/** The shape of what is saved. A save of the shape before is brought up to date; one of another is not loaded. */
+const FORMAT = 2
 
 /** The sessions, the one played last first. */
 export function listSaves(): SaveMeta[] {
@@ -31,7 +32,25 @@ export function createSave(name: string): SaveMeta {
 
 export function loadSave(id: string): Room | null {
   const save = read<{ format: number; room: Room }>(saveKey(id))
+  if (save?.format === 1) return upgrade(save.room)
   return save?.format === FORMAT ? save.room : null
+}
+
+/**
+ * A save from before the characters and enemies of human/design.md section 2, whose placeholders
+ * are gone: it keeps its room code and players, who choose characters again, and its fight ends.
+ */
+function upgrade(room: Room): Room {
+  const known = (defs: { id: string }[], id: string | null) => defs.some((def) => def.id === id)
+  return {
+    ...room,
+    phase: 'lobby',
+    combat: null,
+    packs: [],
+    agentKey: newAgentKey(),
+    seats: room.seats.map((seat) => ({ ...seat, characterId: known(CHARACTERS, seat.characterId) ? seat.characterId : null })),
+    setup: { ...room.setup, enemies: room.setup.enemies.filter((enemy) => known(ENEMIES, enemy.defId)) },
+  }
 }
 
 export function writeSave(id: string, room: Room) {

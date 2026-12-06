@@ -1,11 +1,37 @@
-import { useEffect, useRef, useState } from 'react'
-import type { CardInstance, Side } from '../game/combat'
-import { cardDef, fighterDef } from '../game/content'
+// A fight, as a player or the master sees it: the field, with each fighter's HP, Block, AP,
+// resources, and statuses; the hand of whoever's turn it is; and the log. Each plays the cards of
+// the fighters that are theirs, when their turns come. What happens shows over whom it happens to
+// (combat.ts Fx): damage, healing, Block, attack rolls, statuses, mana.
+
+import { useEffect, useRef, useState, type RefObject } from 'react'
+import { targetPhrase, type CardView, type Fx, type Side } from '../game/combat'
+import { fighterDef, resourceName, type Answer, type Choice } from '../game/library'
 import { mayEndTurn, mayPlay, type Action, type Actor, type CombatView, type FighterView, type SeatView } from '../game/room'
-import { BlockIcon, ManaOrb, Portrait } from './art'
+import { BlockIcon, D20Icon, ManaOrb, Portrait, ResourceIcon } from './art'
 import { Avatar, classes } from './common'
 import { FLIGHT_MS, Hand, middleOf, type Drag, type Flight } from './Hand'
-import { playSound } from './sound'
+import { playSound, type Sound } from './sound'
+
+/** How long something that happened shows over a fighter, in ms: as .float in styles.css. */
+const FLOAT_MS = 1400
+/** Between one thing shown over a fighter and the next, in ms. */
+const STAGGER = 280
+/** At most this many shown at once, as after a reconnection. */
+const MOST_FLOATS = 16
+/** What happens this soon after someone acts sounds on their device, in ms; on nobody else's, so that a table of devices does not echo. */
+const HEARD_FOR = 3000
+
+/** Something that happened, shown over a fighter after a delay. */
+interface Float extends Fx {
+  delay: number
+}
+
+/** A card played that asks something first, on its target, waiting for the answer. */
+interface Asking {
+  card: CardView
+  targetId: string | null
+  spec: Choice
+}
 
 interface Props {
   combat: CombatView
@@ -15,7 +41,6 @@ interface Props {
   act(action: Action): Promise<string | null>
 }
 
-/** A fight, as a player or the master sees it. Each plays the cards of the fighters that are theirs, when their turns come. */
 export function Battle({ combat, seats, viewer, act }: Props) {
   const active = combat.fighters.find((fighter) => fighter.id === combat.order[combat.turn])!
   const mine = !combat.winner && mayPlay(viewer, active)
@@ -29,12 +54,18 @@ export function Battle({ combat, seats, viewer, act }: Props) {
   const [aimed, setAimed] = useState<string | null>(null)
   /** Cards played, on their way to their targets until the master has taken them. */
   const [flights, setFlights] = useState<Flight[]>([])
+  const [asking, setAsking] = useState<Asking | null>(null)
+  /** When the last card played lands, and when this viewer last acted (ms since 1970). */
+  const landing = useRef(0)
+  const acted = useRef(0)
+  const floats = useFloats(combat.fx, landing, acted)
 
   // A new turn begins with no card chosen.
   useEffect(() => {
     setSelected(null)
     setDrag(null)
     setAimed(null)
+    setAsking(null)
   }, [active.id])
 
   useEffect(() => {
@@ -43,22 +74,31 @@ export function Battle({ combat, seats, viewer, act }: Props) {
     return () => clearTimeout(timer)
   }, [problem])
 
+  // Every fighter holds a hand between turns: a player sees theirs while they wait for their turn.
+  const own = viewer.kind === 'seat' ? combat.fighters.find((fighter) => fighter.seat === viewer.id && !fighter.owner) : undefined
+  const holder = active.hand ? active : !combat.winner && own?.hand ? own : null
   const hand = mine ? (active.hand ?? []) : []
   const find = (uid: string | null | undefined) => hand.find((card) => card.uid === uid)
   // Mana goes as soon as a card is played, rather than when the master has taken it.
-  const mana = active.mana - flights.filter((flight) => find(flight.uid)).reduce((sum, flight) => sum + cardDef(flight.cardId).cost, 0)
-  const opponents = combat.fighters.filter((fighter) => fighter.side !== active.side && fighter.hp > 0)
-  const aimsAt = (cardId: string) => (cardDef(cardId).target === 'opponent' ? opponents.map((fighter) => fighter.id) : [])
+  const mana = active.mana - flights.filter((flight) => find(flight.uid)).reduce((sum, flight) => sum + flight.cost, 0)
+  /** Whom a card is aimed at, with the arrow: none for a card that needs nobody, or only its player. */
+  const aimsAt = (card: CardView) => (!card.targets || (card.targets.length === 1 && card.targets[0] === active.id) ? [] : card.targets)
+  const phrase = (card: CardView) =>
+    targetPhrase(
+      active,
+      combat.fighters.filter((fighter) => card.targets?.includes(fighter.id)),
+    )
 
   // The card in play, held out of the hand or chosen, and whom it can go to.
   const card = drag ? (drag.out ? find(drag.uid) : undefined) : find(selected)
-  const def = card && cardDef(card.cardId)
-  const targets = !def ? [] : def.target === 'self' ? [active.id] : aimsAt(def.id)
+  const targets = card?.targets ?? []
 
   async function send(action: Action) {
     setSelected(null)
     setBusy(true)
+    acted.current = Date.now()
     const error = await act(action)
+    acted.current = Date.now()
     if (error) refuse(error)
     setBusy(false)
   }
@@ -68,29 +108,30 @@ export function Battle({ combat, seats, viewer, act }: Props) {
     setProblem({ text, n: Date.now() })
   }
 
-  /** Plays a card: it flies to its target at once, and back to the hand if the master refuses it. */
-  function play(card: CardInstance, targetId: string) {
-    const def = cardDef(card.cardId)
+  /** Plays a card: it flies to its target at once, and back to the hand if the master refuses it. A card that asks something asks first. */
+  function play(card: CardView, targetId: string | null, answer?: Answer) {
     setSelected(null)
-    if (def.cost > mana) return refuse('Not enough mana.')
+    if (card.cost > mana) return refuse('Not enough mana.')
+    if (card.blocked) return refuse(card.blocked)
+    const spec = targetId ? card.choiceFor?.[targetId] : card.choice
+    if (spec && answer === undefined) {
+      playSound('pick')
+      return setAsking({ card, targetId, spec })
+    }
     setProblem(null)
     playSound('play')
-    const flight: Flight = { uid: card.uid, cardId: card.cardId, to: middleOf(targetId) }
-    const lands = Date.now() + FLIGHT_MS
+    const flight: Flight = { uid: card.uid, cost: card.cost, to: targetId ? middleOf(targetId) : null }
+    landing.current = Date.now() + FLIGHT_MS
+    acted.current = Date.now()
     setFlights((all) => [...all, flight])
-    void act({ type: 'playCard', fighterId: active.id, cardUid: card.uid, targetId }).then((error) => {
+    void act({ type: 'playCard', fighterId: active.id, cardUid: card.uid, targetId: targetId ?? undefined, answer }).then((error) => {
+      acted.current = Date.now()
       if (error) {
         refuse(error)
         setFlights((all) => all.filter((f) => f !== flight))
         return
       }
-      setTimeout(
-        () => {
-          playSound(def.effects.some((effect) => effect.kind === 'damage') ? 'hit' : 'block')
-          setFlights((all) => all.filter((f) => f !== flight))
-        },
-        Math.max(0, lands - Date.now()),
-      )
+      setTimeout(() => setFlights((all) => all.filter((f) => f !== flight)), Math.max(0, landing.current - Date.now()))
     })
   }
 
@@ -101,25 +142,25 @@ export function Battle({ combat, seats, viewer, act }: Props) {
     setDrag(next)
   }
 
-  /** A card let go of out of the hand: one that needs no target plays; an attack plays on the opponent it is over, or goes back. */
-  function drop(card: CardInstance, over: string | null) {
-    const def = cardDef(card.cardId)
-    if (def.cost > mana) refuse('Not enough mana.')
-    else if (def.target === 'self') play(card, active.id)
+  /** A card let go of out of the hand: one that needs no aim plays; any other plays on the fighter it is over, or goes back. */
+  function drop(card: CardView, over: string | null) {
+    if (aimsAt(card).length === 0) play(card, card.targets?.[0] ?? null)
     else if (over) play(card, over)
-    else refuse(`Let go of ${def.name} over ${active.side === 'party' ? 'an enemy' : 'one of the party'} to play it.`)
+    else refuse(card.blocked ?? (card.cost > mana ? 'Not enough mana.' : `Let go of ${card.name} over ${phrase(card)} to play it.`))
   }
 
   /** A card clicked: chosen, or, chosen already, played if it can go to one fighter only. */
-  function choose(card: CardInstance | null) {
+  function choose(card: CardView | null) {
     if (!card) return setSelected(null)
     if (card.uid === selected) {
-      const to = cardDef(card.cardId).target === 'self' ? [active.id] : aimsAt(card.cardId)
+      const aims = aimsAt(card)
       setSelected(null)
-      if (to.length === 1) play(card, to[0])
+      if (aims.length === 0) play(card, card.targets?.[0] ?? null)
+      else if (aims.length === 1) play(card, aims[0])
       return
     }
-    if (cardDef(card.cardId).cost > mana) return refuse('Not enough mana.')
+    if (card.cost > mana) return refuse('Not enough mana.')
+    if (card.blocked) return refuse(card.blocked)
     setProblem(null)
     playSound('pick')
     setSelected(card.uid)
@@ -133,9 +174,12 @@ export function Battle({ combat, seats, viewer, act }: Props) {
         <FighterTile
           key={fighter.id}
           fighter={fighter}
+          owner={combat.fighters.find((f) => f.id === fighter.owner)?.name}
+          floats={floats.filter((f) => f.at === fighter.id)}
           active={!combat.winner && fighter.id === active.id}
-          away={fighter.seat !== null && away.has(fighter.seat)}
+          away={fighter.seat !== null && !fighter.owner && away.has(fighter.seat)}
           targetable={targets.includes(fighter.id)}
+          friendly={fighter.side === active.side}
           aimed={aimed === fighter.id}
           onTarget={drag ? undefined : () => card && play(card, fighter.id)}
         />
@@ -143,21 +187,27 @@ export function Battle({ combat, seats, viewer, act }: Props) {
   const yours = viewer.kind === 'seat' && active.seat === viewer.id
   const aimedName = combat.fighters.find((fighter) => fighter.id === aimed)?.name
   const hint = !mine
-    ? ''
+    ? holder && holder !== active
+      ? 'Your hand, for your next turn.'
+      : ''
     : drag
       ? !drag.out
         ? 'Drag it up out of your hand to play it.'
-        : def && def.cost > mana
-          ? 'Not enough mana to play it.'
-          : def?.target === 'self'
-          ? 'Let go to play it.'
-          : aimedName
-            ? `Let go to play it on ${aimedName}.`
-            : 'Let go of it over its target.'
-      : def
-        ? def.target === 'self'
+        : !card
+          ? ''
+          : card.cost > mana
+            ? 'Not enough mana to play it.'
+            : card.blocked
+              ? card.blocked
+              : aimsAt(card).length === 0
+                ? 'Let go to play it.'
+                : aimedName
+                  ? `Let go to play it on ${aimedName}.`
+                  : `Let go of it over ${phrase(card)}.`
+      : card
+        ? aimsAt(card).length === 0
           ? 'Tap it again to play it.'
-          : 'Choose its target.'
+          : `Choose ${phrase(card)} to play it on.`
         : 'Drag a card out of your hand to play it.'
 
   return (
@@ -189,7 +239,9 @@ export function Battle({ combat, seats, viewer, act }: Props) {
           ) : (
             <>
               <div className="tray-head">
-                <ManaOrb mana={mine ? mana : active.mana} max={active.maxMana} />
+                {/* The mana and resources of whoever's hand is shown: a player waiting sees their own. */}
+                <ManaOrb mana={mine ? mana : (holder ?? active).mana} max={(holder ?? active).maxMana} />
+                <Resources fighter={holder ?? active} />
                 <div className="turn-label">
                   {yours ? 'Your turn' : `${active.name}'s turn`}
                   {problem ? (
@@ -200,9 +252,12 @@ export function Battle({ combat, seats, viewer, act }: Props) {
                     <span className="hint">{hint}</span>
                   )}
                 </div>
-                <span className="piles">
-                  Draw {active.drawCount} · Discard {active.discardCount}
-                </span>
+                {holder && (
+                  <span className="piles">
+                    Draw {holder.drawCount} · Discard {holder.discardCount}
+                    {holder.graveyardCount > 0 && ` · Graveyard ${holder.graveyardCount}`}
+                  </span>
+                )}
                 {mine && (
                   <button className="primary" disabled={busy} onClick={() => void send({ type: 'endTurn', fighterId: active.id })}>
                     End turn
@@ -220,12 +275,12 @@ export function Battle({ combat, seats, viewer, act }: Props) {
                   </button>
                 )}
               </div>
-              {active.hand ? (
+              {holder?.hand ? (
                 <Hand
-                  key={active.id}
-                  cards={active.hand}
+                  key={holder.id}
+                  cards={holder.hand}
                   mine={mine}
-                  mana={mine ? mana : active.mana}
+                  mana={mine ? mana : holder.mana}
                   selected={selected}
                   drag={drag}
                   aimed={aimed}
@@ -246,16 +301,92 @@ export function Battle({ combat, seats, viewer, act }: Props) {
         </section>
       </div>
       <Log entries={combat.log} />
+      {asking && (
+        <ChoiceDialog
+          key={asking.card.uid}
+          asking={asking}
+          onAnswer={(answer) => {
+            setAsking(null)
+            play(asking.card, asking.targetId, answer)
+          }}
+          onCancel={() => {
+            setAsking(null)
+            playSound('reject')
+          }}
+        />
+      )}
     </div>
   )
 }
 
-function FighterTile(props: { fighter: FighterView; active: boolean; away: boolean; targetable: boolean; aimed: boolean; onTarget?(): void }) {
-  const { fighter, active, away, targetable, aimed, onTarget } = props
+/**
+ * What happened to each fighter lately, from the fight's fx: each new one is shown once, after the
+ * card played lands, one after another over the same fighter. Its sound plays on this device if
+ * this viewer made it happen.
+ */
+function useFloats(fx: Fx[], landing: RefObject<number>, acted: RefObject<number>): Float[] {
+  const [floats, setFloats] = useState<Float[]>([])
+  const seen = useRef(fx.at(-1)?.n ?? 0)
+  useEffect(() => {
+    const latest = fx.at(-1)?.n ?? 0
+    const fresh = latest < seen.current ? [] : fx.filter((f) => f.n > seen.current).slice(-MOST_FLOATS)
+    seen.current = latest
+    if (fresh.length === 0) return
+    const now = Date.now()
+    const wait = Math.max(0, landing.current - now)
+    const each = new Map<string, number>()
+    const added = fresh.map((f) => {
+      const i = each.get(f.at) ?? 0
+      each.set(f.at, i + 1)
+      return { ...f, delay: wait + i * STAGGER }
+    })
+    setFloats((all) => [...all, ...added])
+    setTimeout(() => setFloats((all) => all.filter((f) => !added.includes(f))), Math.max(...added.map((f) => f.delay)) + FLOAT_MS)
+    if (now - acted.current > HEARD_FOR) return
+    const heard = new Set<string>()
+    for (const f of added) {
+      const sound = soundOf(f)
+      if (!sound || heard.has(`${sound}@${f.delay}`)) continue
+      heard.add(`${sound}@${f.delay}`)
+      setTimeout(() => playSound(sound), f.delay)
+    }
+  }, [fx, landing, acted])
+  return floats
+}
+
+function soundOf(f: Fx): Sound | null {
+  switch (f.kind) {
+    case 'damage':
+      return f.text === 'Blocked' ? 'block' : f.amount ? 'hit' : null
+    case 'block':
+      return 'block'
+    case 'heal':
+      return 'heal'
+    case 'roll':
+      return f.text === 'Critical!' ? 'crit' : f.text === 'Miss' ? 'miss' : 'roll'
+    default:
+      return null
+  }
+}
+
+function FighterTile(props: {
+  fighter: FighterView
+  /** For a companion: whose it is. */
+  owner?: string
+  floats: Float[]
+  active: boolean
+  away: boolean
+  targetable: boolean
+  /** On the side of whoever's turn it is. */
+  friendly: boolean
+  aimed: boolean
+  onTarget?(): void
+}) {
+  const { fighter, owner, floats, active, away, targetable, friendly, aimed, onTarget } = props
   const def = fighterDef(fighter.defId)
-  const hurt = useChange(fighter.hp)
-  const guard = useChange(fighter.block)
-  const hit = hurt && hurt.by < 0 ? hurt.n : 0
+  const hit = floats.filter((f) => f.kind === 'damage' && (f.amount ?? 0) > 0).at(-1)
+  const kind = owner ? `${owner}'s companion` : fighter.side === 'party' ? def.name : `Level ${def.level ?? 1}`
+  const holds = fighter.side === 'enemies' ? `, ${fighter.handCount} ${fighter.handCount === 1 ? 'card' : 'cards'} in hand` : ''
   return (
     <button
       type="button"
@@ -263,15 +394,17 @@ function FighterTile(props: { fighter: FighterView; active: boolean; away: boole
       className={classes(
         'fighter',
         fighter.side,
+        owner && 'companion',
         active && 'active',
         targetable && 'targetable',
+        targetable && friendly && 'friend',
         aimed && 'aimed',
         fighter.hp <= 0 && 'dead',
         fighter.block > 0 && 'guarded',
       )}
       disabled={!targetable || !onTarget}
       onClick={onTarget}
-      aria-label={`${fighter.name}, ${fighter.hp} of ${fighter.maxHp} HP${fighter.block ? `, ${fighter.block} Block` : ''}`}
+      aria-label={`${fighter.name}, ${fighter.hp} of ${fighter.maxHp} HP${fighter.block ? `, ${fighter.block} Block` : ''}, AP ${fighter.ap}${holds}${fighter.statuses.map((s) => `, ${s.name}`).join('')}`}
     >
       {aimed && (
         <span className="reticle" aria-hidden="true">
@@ -281,8 +414,13 @@ function FighterTile(props: { fighter: FighterView; active: boolean; away: boole
           <i />
         </span>
       )}
-      <span key={hit} className={classes('fighter-portrait', hit > 0 && 'shake')}>
+      <span key={hit?.n ?? 0} className={classes('fighter-portrait', hit && 'shake')} style={hit && { animationDelay: `${hit.delay}ms` }}>
         <Portrait look={def.look} hue={def.hue} />
+        {holds && (
+          <span className="hand-badge" title={holds.slice(2)}>
+            {fighter.handCount}
+          </span>
+        )}
         {fighter.block > 0 && (
           <span className="block-badge" title="Block">
             <BlockIcon />
@@ -290,42 +428,162 @@ function FighterTile(props: { fighter: FighterView; active: boolean; away: boole
           </span>
         )}
       </span>
-      {hit > 0 && (
-        <span key={`hurt${hit}`} className="float damage">
-          {hurt!.by}
-        </span>
-      )}
-      {guard && guard.by > 0 && (
-        <span key={`guard${guard.n}`} className="float block">
-          +{guard.by}
-        </span>
-      )}
+      {floats.map((f) => (
+        <FloatText key={f.n} float={f} />
+      ))}
       <span className="fighter-name">{fighter.name}</span>
       <span className="fighter-kind">
-        {fighter.side === 'party' ? def.name : `${fighter.handCount} in hand`}
+        {kind}
         {away && ' · away'}
         {fighter.hp <= 0 && ' · down'}
       </span>
       <span className="hp">
-        <span className="hp-fill" style={{ width: `${(100 * fighter.hp) / fighter.maxHp}%` }} />
+        <span className="hp-fill" style={{ width: `${(100 * Math.max(0, fighter.hp)) / fighter.maxHp}%` }} />
         <span className="hp-text">
           {fighter.hp} / {fighter.maxHp}
         </span>
       </span>
+      <span className="stats" title={`An attack roll must reach ${fighter.ap} to hit ${fighter.name}. ${fighter.name}'s own attack rolls add ${fighter.attack}.`}>
+        AP {fighter.ap}
+        {fighter.attack !== 0 && ` · ${fighter.attack < 0 ? '−' : '+'}${Math.abs(fighter.attack)} to hit`}
+      </span>
+      <Resources fighter={fighter} />
+      {fighter.statuses.length > 0 && (
+        <span className="statuses">
+          {fighter.statuses.map((s, i) => (
+            <span key={i} className={classes('status', s.good ? 'good' : 'bad')} title={`${s.text}${s.until ? ` Until ${s.until}'s next turn.` : ''}`}>
+              {s.name}
+              {s.counted && ` ${s.stacks}`}
+            </span>
+          ))}
+        </span>
+      )}
     </button>
   )
 }
 
-/** How a number last changed, numbered so that each change shows once. */
-function useChange(value: number) {
-  const last = useRef(value)
-  const [change, setChange] = useState<{ n: number; by: number } | null>(null)
+/** A fighter's resources other than mana, such as Tweets and Prayers. */
+function Resources({ fighter }: { fighter: FighterView }) {
+  const res = Object.entries(fighter.res)
+  if (res.length === 0) return null
+  return (
+    <span className="res">
+      {res.map(([id, n]) => (
+        <span key={id} title={`${n} ${resourceName(id, n)}`} aria-label={`${n} ${resourceName(id, n)}`}>
+          <ResourceIcon id={id} />
+          {n}
+        </span>
+      ))}
+    </span>
+  )
+}
+
+/** One thing that happened, rising over the fighter it happened to. */
+function FloatText({ float }: { float: Float }) {
+  const style = { animationDelay: `${float.delay}ms` }
+  switch (float.kind) {
+    case 'roll': {
+      const how = float.text === 'Critical!' ? 'crit' : float.text === 'Miss' ? 'miss' : 'hit'
+      return (
+        <span className={classes('float roll', how)} style={style}>
+          <D20Icon />
+          {float.amount}
+          <small>{float.text}</small>
+        </span>
+      )
+    }
+    case 'damage':
+      return (
+        <span className={classes('float damage', float.text && 'blocked')} style={style}>
+          {float.text ?? `−${float.amount}`}
+        </span>
+      )
+    case 'heal':
+    case 'block':
+      return (
+        <span className={`float ${float.kind}`} style={style}>
+          +{float.amount}
+        </span>
+      )
+    case 'mana':
+      return (
+        <span className="float mana" style={style}>
+          {(float.amount ?? 0) > 0 ? '+' : '−'}
+          {Math.abs(float.amount ?? 0)} mana
+        </span>
+      )
+    case 'status':
+      return (
+        <span className="float status" style={style}>
+          {float.text}
+        </span>
+      )
+  }
+}
+
+/** What a card asks when it is played: one of some options, or points to spread over some parts. */
+function ChoiceDialog({ asking, onAnswer, onCancel }: { asking: Asking; onAnswer(answer: Answer): void; onCancel(): void }) {
+  const { spec, card } = asking
+  const [values, setValues] = useState<Record<string, number>>(() => (spec.kind === 'spread' ? Object.fromEntries(spec.parts.map((part) => [part.id, part.base])) : {}))
+  const cancel = useRef(onCancel)
+  cancel.current = onCancel
+
   useEffect(() => {
-    const by = value - last.current
-    last.current = value
-    if (by !== 0) setChange((previous) => ({ n: (previous?.n ?? 0) + 1, by }))
-  }, [value])
-  return change
+    const key = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') cancel.current()
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [])
+
+  const spent = spec.kind === 'spread' ? spec.parts.reduce((sum, part) => sum + values[part.id] - part.base, 0) : 0
+  const left = spec.kind === 'spread' ? spec.points - spent : 0
+  const change = (id: string, by: number) => setValues((all) => ({ ...all, [id]: all[id] + by }))
+
+  return (
+    <div className="dialog-backdrop" onClick={(event) => event.target === event.currentTarget && onCancel()}>
+      <div className="dialog panel" role="dialog" aria-modal="true" aria-label={spec.title}>
+        <h2>{spec.title}</h2>
+        {spec.kind === 'pick' ? (
+          <div className="options">
+            {spec.options.map((option, i) => (
+              <button key={option.id} className="option" autoFocus={i === 0} onClick={() => onAnswer(option.id)}>
+                <strong>{option.name}</strong>
+                <span>{option.text}</span>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <>
+            <p className="muted">
+              {left} of {spec.points} to spend: each makes one number bigger.
+            </p>
+            <div className="parts">
+              {spec.parts.map((part) => (
+                <div key={part.id} className="part">
+                  <span>{part.name}</span>
+                  <button className="small" aria-label={`Less ${part.name}`} disabled={values[part.id] <= part.base} onClick={() => change(part.id, -1)}>
+                    −
+                  </button>
+                  <strong>{values[part.id]}</strong>
+                  <button className="small" aria-label={`More ${part.name}`} disabled={left <= 0} onClick={() => change(part.id, 1)}>
+                    +
+                  </button>
+                </div>
+              ))}
+            </div>
+            {spec.formula && <p className="formula">{spec.formula.replace(/\{(\w+)\}/g, (_, id: string) => String(values[id] ?? '?'))}</p>}
+            <button className="primary" autoFocus onClick={() => onAnswer(values)}>
+              Play {card.name}
+            </button>
+          </>
+        )}
+        <button className="ghost small" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  )
 }
 
 function Initiative({ combat }: { combat: CombatView }) {

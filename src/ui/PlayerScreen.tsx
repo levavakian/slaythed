@@ -1,5 +1,5 @@
 import { useState, useSyncExternalStore } from 'react'
-import { CHARACTERS, fighterDef } from '../game/content'
+import { CHARACTERS, fighterDef } from '../game/library'
 import type { Action, RoomView } from '../game/room'
 import type { PlayerLink, PlayerStatus } from '../net/player'
 import { Logo } from './art'
@@ -70,22 +70,32 @@ function Lobby({ view, joined, act }: { view: RoomView; joined: boolean; act(act
         <h2>Choose your character</h2>
         <div className="characters">
           {CHARACTERS.map((def) => {
+            const chosen = me?.characterId === def.id
             const others = view.seats.filter((seat) => seat.characterId === def.id && seat.id !== view.you)
             return (
-              <button
-                key={def.id}
-                className={classes('character', me?.characterId === def.id && 'chosen')}
-                onClick={() => act({ type: 'pickCharacter', characterId: def.id })}
-                aria-pressed={me?.characterId === def.id}
-              >
-                <Avatar defId={def.id} />
+              <div key={def.id} className={classes('character', chosen && 'chosen')}>
+                <span className="faces">
+                  <Avatar defId={def.id} />
+                  {def.companions?.map((id) => (
+                    <span key={id} className="companion-face" title={`With ${fighterDef(id).name}`}>
+                      <Avatar defId={id} />
+                    </span>
+                  ))}
+                </span>
                 <strong>{def.name}</strong>
                 <span className="muted">
-                  {def.maxHp} HP · {def.mana} mana a turn
+                  {def.maxHp} HP · AP {def.ap} · {def.mana} mana a turn
                 </span>
-                <Deck cards={def.deck} />
+                {def.blurb && <p className="blurb">{def.blurb}</p>}
+                <details className="deck-list">
+                  <summary>Deck: {def.deck.length} cards</summary>
+                  <Deck cards={def.deck} />
+                </details>
+                <button className={chosen ? 'small' : 'primary small'} onClick={() => act({ type: 'pickCharacter', characterId: def.id })} aria-pressed={chosen}>
+                  {chosen ? 'Chosen' : 'Choose'}
+                </button>
                 {others.length > 0 && <small className="muted">Also chosen by {others.map((seat) => seat.name).join(', ')}</small>}
-              </button>
+              </div>
             )
           })}
         </div>

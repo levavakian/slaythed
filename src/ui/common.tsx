@@ -1,5 +1,5 @@
 import { useSyncExternalStore, type ReactNode } from 'react'
-import { fighterDef } from '../game/content'
+import { fighterDef } from '../game/library'
 import { Logo, Portrait, SpeakerIcon } from './art'
 import { soundSwitch } from './sound'
 

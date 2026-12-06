@@ -1,7 +1,7 @@
-import { useState, useSyncExternalStore } from 'react'
-import { ENEMIES, fighterDef } from '../game/content'
-import { initiativeOrder, MASTER, viewFor, type Action, type Room } from '../game/room'
-import type { Host, HostStatus } from '../net/host'
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { ENEMIES, fighterDef, libraryFor } from '../game/library'
+import { initiativeOrder, MASTER, viewFor, type Action, type Pile, type Room } from '../game/room'
+import type { Host, HostSnapshot, HostStatus } from '../net/host'
 import type { SaveMeta } from '../storage'
 import { Logo } from './art'
 import { Battle } from './Battle'
@@ -15,8 +15,9 @@ const STATUS: Record<HostStatus, [string, Tone]> = {
 }
 
 export function MasterScreen({ host, save, onLeave }: { host: Host; save: SaveMeta; onLeave(): void }) {
-  const { room, status, error } = useSyncExternalStore(host.subscribe, host.getSnapshot)
+  const { room, status, error, news } = useSyncExternalStore(host.subscribe, host.getSnapshot)
   const [problem, setProblem] = useState<string | null>(null)
+  const [agent, setAgent] = useState(false)
   const act = (action: Action) => setProblem(host.act(action))
 
   if (status === 'replaced') {
@@ -43,6 +44,9 @@ export function MasterScreen({ host, save, onLeave }: { host: Host; save: SaveMe
             End fight
           </button>
         )}
+        <button className="ghost small" aria-pressed={agent} aria-expanded={agent} onClick={() => setAgent(!agent)}>
+          Agent
+        </button>
         <SoundToggle />
         <button className="ghost small" onClick={onLeave}>
           Leave
@@ -58,31 +62,176 @@ export function MasterScreen({ host, save, onLeave }: { host: Host; save: SaveMe
           {problem}
         </p>
       )}
+      <News news={news} />
+      {agent && <AgentPanel room={room} act={act} />}
       {view.combat ? <Battle combat={view.combat} seats={view.seats} viewer={MASTER} act={async (action) => host.act(action)} /> : <Lobby room={room} act={act} />}
     </div>
   )
 }
 
 function Invite({ code }: { code: string }) {
-  const [copied, setCopied] = useState(false)
-  const link = `${location.origin}${location.pathname}?room=${code}`
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(link)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
-    } catch {
-      prompt('Send the players this link:', link)
-    }
-  }
   return (
     <div className="invite">
       <span className="muted">Room</span>
       <strong className="code">{code}</strong>
-      <button className="small" onClick={() => void copy()}>
-        {copied ? 'Copied!' : 'Copy invite link'}
-      </button>
+      <CopyButton text={`${location.origin}${location.pathname}?room=${code}`} ask="Send the players this link:">
+        Copy invite link
+      </CopyButton>
     </div>
+  )
+}
+
+/** Copies text, or shows it to copy by hand where the clipboard is not allowed. */
+function CopyButton({ text, ask, children }: { text: string; ask: string; children: ReactNode }) {
+  const [copied, setCopied] = useState(false)
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    } catch {
+      prompt(ask, text)
+    }
+  }
+  return (
+    <button className="small" onClick={() => void copy()}>
+      {copied ? 'Copied!' : children}
+    </button>
+  )
+}
+
+/** What the master's agent did last, for a few seconds. */
+function News({ news }: { news: HostSnapshot['news'] }) {
+  const [shown, setShown] = useState(0)
+  useEffect(() => {
+    if (!news) return
+    setShown(news.n)
+    const timer = setTimeout(() => setShown(0), 8000)
+    return () => clearTimeout(timer)
+  }, [news])
+  if (!news || shown !== news.n) return null
+  return (
+    <p className="banner news" role="status">
+      {news.text}
+    </p>
+  )
+}
+
+/**
+ * The master's agent: the room's agent key, which lets an agent add cards and statuses to the game
+ * while it is played (human/design.md section 2), the cards it added, and a card to give a fighter.
+ */
+function AgentPanel({ room, act }: { room: Room; act(action: Action): void }) {
+  const lib = libraryFor(room.packs)
+  const [reveal, setReveal] = useState(false)
+  const brief = `Add cards to my Slaythed game while we play: room ${room.code}, agent key ${room.agentKey}. The adding-live-cards skill in https://github.com/levavakian/slaythed says how.`
+  return (
+    <section className="panel agent" aria-label="Agent">
+      <h2>
+        Agent <span className="secret">Hidden from players</span>
+      </h2>
+      <p className="muted">
+        An agent can add new cards and effects to this game while you play. Give it the room code and this key: anyone who has it can change the game, until you make a new
+        one.
+      </p>
+      <div className="agent-key">
+        <span className="muted">Key</span>
+        <code>{reveal ? room.agentKey : '•'.repeat(room.agentKey.length)}</code>
+        <button className="ghost small" onClick={() => setReveal(!reveal)}>
+          {reveal ? 'Hide' : 'Show'}
+        </button>
+        <CopyButton text={brief} ask="Give your agent this:">
+          Copy for your agent
+        </CopyButton>
+        <button
+          className="ghost small danger"
+          onClick={() => {
+            if (confirm('Make a new key? The old one stops working.')) act({ type: 'newAgentKey' })
+          }}
+        >
+          New key
+        </button>
+      </div>
+      <h3>Cards it added</h3>
+      {room.packs.length === 0 ? (
+        <p className="muted">None yet.</p>
+      ) : (
+        <ul className="list">
+          {[...room.packs].reverse().map((pack) => (
+            <li key={pack.id} className="row">
+              <span className="grow">
+                <strong>{pack.names.join(', ')}</strong>
+                <span>
+                  {new Date(pack.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} · {pack.id}
+                </span>
+              </span>
+              <button className="ghost small" onClick={() => act({ type: 'removePack', packId: pack.id })}>
+                Remove
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {lib.errors.map((text) => (
+        <p key={text} className="banner bad">
+          No longer works: {text}
+        </p>
+      ))}
+      {room.combat && <GiveCard room={room} act={act} />}
+    </section>
+  )
+}
+
+/** Puts copies of any card, an agent's too, in a fighter's hand or piles. */
+function GiveCard({ room, act }: { room: Room; act(action: Action): void }) {
+  const lib = libraryFor(room.packs)
+  const fighters = room.combat!.fighters
+  // The agent's cards first, newest first, then the rest by name.
+  const cards = [...lib.cards.values()].sort((a, b) => Number(lib.custom.has(b.id)) - Number(lib.custom.has(a.id)) || a.name.localeCompare(b.name))
+  const [cardId, setCardId] = useState(cards[0].id)
+  const [fighter, setFighter] = useState(fighters[0].id)
+  const [to, setTo] = useState<Pile>('hand')
+  const [count, setCount] = useState(1)
+  return (
+    <>
+      <h3>Give a card</h3>
+      <div className="give">
+        <label>
+          Card
+          <select value={cardId} onChange={(event) => setCardId(event.target.value)}>
+            {cards.map((card) => (
+              <option key={card.id} value={card.id}>
+                {card.name}
+                {lib.custom.has(card.id) ? ' (new)' : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          To
+          <select value={fighter} onChange={(event) => setFighter(event.target.value)}>
+            {fighters.map((f) => (
+              <option key={f.id} value={f.id}>
+                {f.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Into
+          <select value={to} onChange={(event) => setTo(event.target.value as Pile)}>
+            <option value="hand">Hand</option>
+            <option value="draw">Draw pile</option>
+            <option value="discard">Discard pile</option>
+          </select>
+        </label>
+        <label>
+          Copies
+          <input type="number" min={1} max={10} value={count} onChange={(event) => setCount(Math.round(Number(event.target.value)))} />
+        </label>
+        <button onClick={() => act({ type: 'giveCard', cardId, fighter, to, count })}>Give</button>
+      </div>
+    </>
   )
 }
 
@@ -130,7 +279,7 @@ function Lobby({ room, act }: { room: Room; act(action: Action): void }) {
               <Avatar defId={def.id} />
               <strong>{def.name}</strong>
               <small>
-                {def.maxHp} HP · {def.mana} mana
+                Level {def.level ?? 1} · {def.maxHp} HP · AP {def.ap}
               </small>
               <small className="add">+ Add</small>
             </button>

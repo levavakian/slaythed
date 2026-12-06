@@ -11,17 +11,28 @@ export interface Roll {
   total: number
 }
 
-/** Rolls a dice expression: "NdM", "NdM+K", "NdM-K", or a plain number. */
-export function roll(dice: string, rng: Rng): Roll {
-  const match = /^(\d+)d(\d+)([+-]\d+)?$/.exec(dice.replace(/\s+/g, ''))
+/** One die with this many sides: 1 to sides. */
+export function die(sides: number, rng: Rng): number {
+  return 1 + Math.floor(rng() * sides)
+}
+
+/** Rolls a dice expression: "NdM", "NdM+K", "NdM-K", or a plain number. Spaces and brackets around it are ignored. Never below 0. */
+export function roll(dice: string | number, rng: Rng): Roll {
+  if (typeof dice === 'number') {
+    if (Number.isNaN(dice)) throw new Error('Not a number of damage, Block, or healing: NaN.')
+    return { dice: String(dice), rolls: [], total: Math.max(0, Math.floor(Math.min(dice, Number.MAX_SAFE_INTEGER))) }
+  }
+  const text = String(dice).replace(/[\s()]+/g, '')
+  const match = /^(\d+)d(\d+)([+-]\d+)?$/.exec(text)
   if (!match) {
-    const flat = Number(dice)
+    const flat = Number(text)
     if (!Number.isInteger(flat)) throw new Error(`Not a dice expression: ${dice}`)
-    return { dice, rolls: [], total: flat }
+    return { dice: text, rolls: [], total: Math.max(0, flat) }
   }
   const [, count, sides, bonus] = match
-  const rolls = Array.from({ length: Number(count) }, () => 1 + Math.floor(rng() * Number(sides)))
-  return { dice, rolls, total: Math.max(0, rolls.reduce((sum, face) => sum + face, 0) + Number(bonus ?? 0)) }
+  if (Number(count) > 1000 || Number(sides) < 1) throw new Error(`Not a dice expression: ${dice}`)
+  const rolls = Array.from({ length: Number(count) }, () => die(Number(sides), rng))
+  return { dice: text, rolls, total: Math.max(0, rolls.reduce((sum, face) => sum + face, 0) + Number(bonus ?? 0)) }
 }
 
 /** Shuffles in place (Fisher-Yates) and returns the same array. */
