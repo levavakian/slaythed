@@ -33,3 +33,9 @@ For now focus on getting the skeleton of the game. The server joining/multiplaye
 Let's make it so that to play a card you drag it out of your hand, in the case of cards that have no target or a implied self-target (like defense cards) you drag them to anywhere, for attack cards you drag them over the enemy you want to target or it gets pulled back to your hand. Make it a smooth experience. Use actual slay the spire 2 as a reference.
 
 Also, add a bit of sound (that can be disabled via toggle) to when cards are played or the play is rejected and they go back to hand.
+
+## 2
+
+Characters and cards have been added to the human docs, please implement them. Additionally, make it so that there is a way for me to use an agent to add new cards and effects live while the game is happening, given a room code (for example, saying "add a card that repeats its effect three times and adds 4 mana") but such a card did not already exist. It doesn't have to be completely generic but ideally we have the ability to dynamically script in new cards on a live running game without updating the website itself, just communicating to the host + clients.
+
+Let's also have a crit system. On specified cards, you have to roll to hit, and a 20 gives you crit damage (2x) while not hitting the enemies inherent AP causes a miss.

@@ -1,0 +1,2 @@
+- ephemeral card: a card that goes to the graveyard at the end of the user's turn, it also goes to the graveyard if played
+- consumable card: a card that once used, is sent to the graveyard
